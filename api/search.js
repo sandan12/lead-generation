@@ -3,7 +3,7 @@ import {
   jsonResponse, readBody, fetchWithTimeout, clampInt,
   normalizeDomain, toUrl, extractEmails, extractPhones, isValidNip
 } from "./_lib/core.js";
-import { webSearch, crawlListing } from "./_lib/open.js";
+import { webSearchMulti, crawlListingDeep, extractDomainsFromText } from "./_lib/serp.js";
 
 export const config = { maxDuration: 30 };
 
@@ -12,14 +12,14 @@ export const config = { maxDuration: 30 };
 function mapOpen(x, src) {
   return {
     name: x.title || x.domain,
-    nip: "",
+    nip: String(x.nip || ""),
     city: "",
     address: "",
     industry: String(x.snippet || "").slice(0, 200),
     website: x.url,
     contact_person: "",
-    email: "",
-    phone: "",
+    email: String(x.email || ""),
+    phone: String(x.phone || ""),
     source: src,
     notes: ""
   };
@@ -28,18 +28,40 @@ function mapOpen(x, src) {
 async function searchWeb(body) {
   const q = String(body.query || "").trim();
   if (!q) return { ok: false, error: "Пустой поисковый запрос." };
-  const out = await webSearch(q, { limit: clampInt(body.limit, 1, 50, 25) });
-  if (!out.ok) return { ok: false, error: out.error };
+  const out = await webSearchMulti(q, {
+    limit: clampInt(body.limit, 1, 50, 25),
+    engine: body.engine || ""
+  });
+  if (!out.ok) return { ok: false, error: out.error, tried: out.tried || [] };
   const leads = out.results.map((x) => mapOpen(x, "Веб-поиск")).filter((l) => l.website);
-  return { ok: true, leads, total: leads.length, hasMore: false };
+  return { ok: true, leads, total: leads.length, hasMore: false, engine: out.engine || "" };
 }
 
 async function searchListing(body) {
   const url = String(body.query || body.url || "").trim();
   if (!url) return { ok: false, error: "Не указан адрес страницы-списка." };
-  const out = await crawlListing(url, { limit: clampInt(body.limit, 1, 120, 60) });
+  const out = await crawlListingDeep(url, {
+    limit: clampInt(body.limit, 1, 120, 60),
+    maxProfiles: clampInt(body.maxProfiles, 0, 40, 18)
+  });
   if (!out.ok) return { ok: false, error: out.error };
   const leads = out.results.map((x) => mapOpen(x, "Каталог")).filter((l) => l.website);
+  let note = "";
+  if (out.profiles) note = "карточек просмотрено: " + out.profiles;
+  if (out.via && out.via !== "direct") note += (note ? ", " : "") + "через " + out.via;
+  return { ok: true, leads, total: leads.length, hasMore: false, engine: note };
+}
+
+/* ---------------- Вставленный текст: ссылки из браузера ---------------- */
+
+async function searchText(body) {
+  const raw = String(body.text || body.query || "");
+  if (!raw.trim()) return { ok: false, error: "Пустой текст." };
+  const found = extractDomainsFromText(raw);
+  const leads = found.map((x) => mapOpen(x, "Вставка")).filter((l) => l.website);
+  if (!leads.length) {
+    return { ok: false, error: "В тексте не нашлось ни одного адреса сайта компании." };
+  }
   return { ok: true, leads, total: leads.length, hasMore: false };
 }
 
@@ -272,13 +294,67 @@ function mapOsm(el) {
   };
 }
 
+// Nominatim — второй бесплатный вход в OpenStreetMap.
+// Работает, когда Overpass отвечает 429 на адреса дата-центров.
+function mapNominatim(p) {
+  const ex = p.extratags || {};
+  const ad = p.address || {};
+  const city = ad.city || ad.town || ad.village || ad.municipality || "";
+  const street = [ad.road, ad.house_number].filter(Boolean).join(" ");
+  const zipCity = [ad.postcode, city].filter(Boolean).join(" ");
+  return {
+    name: p.name || String(p.display_name || "").split(",")[0].trim(),
+    nip: "",
+    city,
+    address: [street, zipCity].filter(Boolean).join(", "),
+    industry: [p.type, p.category, ex.shop, ex.office, ex.craft].filter(Boolean).join(", "),
+    website: toUrl(ex.website || ex["contact:website"] || ex.url || ""),
+    contact_person: "",
+    email: ex.email || ex["contact:email"] || "",
+    phone: ex.phone || ex["contact:phone"] || "",
+    source: "OpenStreetMap",
+    notes: ""
+  };
+}
+
+async function searchNominatim(body) {
+  const kw = String(body.query || "").trim();
+  if (!kw) return { ok: false, error: "Пустой запрос для OpenStreetMap." };
+  const area = String(body.areaName || "").trim();
+  const q = kw + ", " + (area || "Polska");
+  const url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1" +
+              "&extratags=1&countrycodes=pl&limit=" + clampInt(body.limit, 1, 40, 25) +
+              "&q=" + encodeURIComponent(q);
+  let r;
+  try {
+    r = await fetchWithTimeout(url, {
+      headers: {
+        "Accept": "application/json",
+        "User-Agent": "SilvoTechLeadFinder/1.0 (+https://silvotech.eu)",
+        "Accept-Language": "pl,en"
+      }
+    }, 15000);
+  } catch (e) {
+    return { ok: false, error: "Nominatim не ответил: " + ((e && e.message) || "timeout") };
+  }
+  if (!r.ok) return { ok: false, error: "Nominatim ошибка " + r.status + "." };
+  const data = await r.json().catch(() => null);
+  if (!Array.isArray(data)) return { ok: false, error: "Nominatim вернул не JSON." };
+  const leads = data.map(mapNominatim).filter((l) => l.name);
+  return { ok: true, leads, total: leads.length, hasMore: false };
+}
+
 async function searchOverpass(body) {
   const kw = String(body.query || "").trim();
   if (!kw) return { ok: false, error: "Пустой запрос для OpenStreetMap." };
   const q = overpassQuery(kw, body.areaName);
   const endpoints = [
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter"
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.osm.ch/api/interpreter",
+    "https://overpass.osm.jp/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
   ];
   let lastErr = "";
   for (const ep of endpoints) {
@@ -297,7 +373,14 @@ async function searchOverpass(body) {
       lastErr = e.message || "timeout";
     }
   }
-  return { ok: false, error: "Overpass недоступен (" + lastErr + "). Попробуйте через ��инуту — у него жёсткие лимиты." };
+  // Все зеркала Overpass отказали — пробуем Nominatim.
+  const nomi = await searchNominatim(body);
+  if (nomi.ok && nomi.leads.length) {
+    return { ok: true, leads: nomi.leads, total: nomi.leads.length, hasMore: false,
+             engine: "Nominatim (Overpass занят: " + lastErr + ")" };
+  }
+  return { ok: false, error: "OpenStreetMap не отдал данные. Overpass: " + lastErr +
+           ". Nominatim: " + (nomi.error || "пусто") + "." };
 }
 
 /* ---------------- Роутер ---------------- */
@@ -315,6 +398,8 @@ export default async function handler(req, res) {
     else if (source === "overpass") out = await searchOverpass(body);
     else if (source === "web") out = await searchWeb(body);
     else if (source === "listing") out = await searchListing(body);
+    else if (source === "text") out = await searchText(body);
+    else if (source === "nominatim") out = await searchNominatim(body);
     else return jsonResponse(res, 400, { ok: false, error: "Неизвестный источник: " + source });
     return jsonResponse(res, 200, out);
   } catch (e) {
@@ -322,4 +407,4 @@ export default async function handler(req, res) {
   }
 }
 
-export const __test = { mapCeidg, mapPlace, mapOsm, overpassQuery, ceidgAddress, ceidgPkdText, pick, mapOpen };
+export const __test = { mapCeidg, mapPlace, mapOsm, mapNominatim, overpassQuery, ceidgAddress, ceidgPkdText, pick, mapOpen };

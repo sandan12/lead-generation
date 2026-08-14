@@ -46,17 +46,17 @@
       <label class="src">
         <input type="checkbox" id="srcOverpass" checked>
         <span class="src-top"><span class="src-box"></span><span class="src-name">OpenStreetMap</span><span class="src-tag free">без ключа</span></span>
-        <span class="src-desc">Карты OSM. Работает сразу, ничего не надо настраивать.</span>
+        <span class="src-desc">Карты OSM через шесть зеркал Overpass, при их перегрузке — через Nominatim.</span>
       </label>
       <label class="src">
         <input type="checkbox" id="srcWeb" checked>
         <span class="src-top"><span class="src-box"></span><span class="src-name">Веб-поиск</span><span class="src-tag free">без ключа</span></span>
-        <span class="src-desc">Ищет компании по открытому вебу по вашим запросам. Главный источник новых лидов.</span>
+        <span class="src-desc">Перебирает пять бесплатных поисковиков подряд, при блокировке идёт через текстовые ридеры. Главный источник новых лидов.</span>
       </label>
       <label class="src">
         <input type="checkbox" id="srcListing">
         <span class="src-top"><span class="src-box"></span><span class="src-name">Каталоги и списки</span><span class="src-tag free">без ключа</span></span>
-        <span class="src-desc">Вставьте любую страницу-список — сервис вытащит оттуда все сайты компаний.</span>
+        <span class="src-desc">Любая страница-список. Если сайтов на ней нет, заходит в карточки фирм и берёт сайты оттуда.</span>
       </label>
       <label class="src">
         <input type="checkbox" id="srcCeidg">
@@ -71,7 +71,7 @@
       <label class="src">
         <input type="checkbox" id="srcImport">
         <span class="src-top"><span class="src-box"></span><span class="src-name">Свой список</span><span class="src-tag free">без ключа</span></span>
-        <span class="src-desc">CSV из CRM или список сайтов — проверим и переоценим.</span>
+        <span class="src-desc">CSV из CRM, список сайтов или выдача, скопированная из браузера. Самый надёжный путь.</span>
       </label>
     </div>
   </div>
@@ -127,7 +127,7 @@
 
   <div class="card" id="cfgImport" hidden>
     <div class="card-head"><h3>Свой список</h3>
-      <p class="hint">Можно загрузить старый CSV из CRM и переоценить его по тек��щим правилам.</p>
+      <p class="hint">Можно загрузить старый CSV из CRM и переоценить его по текущим правилам.</p>
     </div>
     <div class="field">
       <label class="lbl" for="csvFile">CSV-файл</label>
@@ -135,7 +135,8 @@
       <input type="file" id="csvFile" accept=".csv,text/csv">
     </div>
     <div class="field">
-      <label class="lbl" for="domainList">Или просто сайты / названия — по одному в строке</label>
+      <label class="lbl" for="domainList">Или вставьте сайты, названия или целиком выдачу из браузера</label>
+      <p class="sub">По одному в строке — или просто выделите в Google страницу результатов, скопируйте и вставьте сюда: адреса сайтов вытащатся сами. Поисковики и соцсети отфильтруются.</p>
       <textarea id="domainList" spellcheck="false" placeholder="hydron.com.pl&#10;wezetobi.pl&#10;rondo2.pl"></textarea>
     </div>
   </div>
@@ -292,7 +293,7 @@
       <dt><span class="badge B">B</span></dt><dd>Техническая оптовка. Шланговая линия не подтверждена — нужен звонок.</dd>
       <dt><span class="badge C">C</span></dt><dd>Смежный канал: гастро-оборудование, запчасти, сервис.</dd>
       <dt><span class="badge D">D</span></dt><dd>Завод или конечный потребитель. Не канал продаж.</dd>
-      <dt><span class="badge X">X</span></dt><dd>Фарма, медицина или производитель ��лангов. Исключено автоматически.</dd>
+      <dt><span class="badge X">X</span></dt><dd>Фарма, медицина или производитель шлангов. Исключено автоматически.</dd>
     </dl>
 
     <h3>Где взять ключи</h3>

@@ -330,12 +330,21 @@ async function collectOverpass(cfg, out) {
     if (w.length) seeds.add(w[0]);
   }
   if (!seeds.size) { seeds.add("w\u0119\u017c"); seeds.add("hydraulik"); }
+  let osmFails = 0;
   for (const kw of seeds) {
     if (state.stop) return;
     const res = await api("/api/search", { source: "overpass", query: kw, areaName: area || undefined });
-    if (!res.ok) { logLine("OSM: " + res.error, "warn"); continue; }
+    if (!res.ok) {
+      osmFails++;
+      logLine("OSM: " + res.error, "warn");
+      if (osmFails >= 2) {
+        logLine("OSM \u043e\u0442\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u043e\u0434\u0440\u044f\u0434 \u2014 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u0441\u043b\u043e\u0432\u0430 \u043f\u0440\u043e\u043f\u0443\u0441\u043a\u0430\u044e.", "err");
+        return;
+      }
+      continue;
+    }
     out.push.apply(out, res.leads);
-    logLine('OSM "' + kw + '": +' + res.leads.length, "ok");
+    logLine('OSM "' + kw + '": +' + res.leads.length + (res.engine ? " \u00b7 " + res.engine : ""), "ok");
     if (out.length >= cfg.maxLeads * 3) return;
   }
 }
@@ -353,8 +362,10 @@ async function collectWeb(cfg, out) {
       if (fails >= 3) { logLine("\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a \u043e\u0442\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u043e\u0434\u0440\u044f\u0434 \u2014 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b \u043f\u0440\u043e\u043f\u0443\u0441\u043a\u0430\u044e.", "err"); return; }
       continue;
     }
+    fails = 0;
     out.push.apply(out, res.leads);
-    logLine('\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a "' + q + '": +' + res.leads.length, "ok");
+    logLine('\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a "' + q + '": +' + res.leads.length +
+            (res.engine ? " \u00b7 " + res.engine : ""), "ok");
     if (out.length >= cfg.maxLeads * 3) return;
   }
 }
@@ -367,14 +378,18 @@ async function collectListing(cfg, out) {
     const res = await api("/api/search", { source: "listing", query: u, limit: 60 });
     if (!res.ok) { logLine("\u041a\u0430\u0442\u0430\u043b\u043e\u0433 " + u + ": " + res.error, "warn"); continue; }
     out.push.apply(out, res.leads);
-    logLine("\u041a\u0430\u0442\u0430\u043b\u043e\u0433 " + u + ": +" + res.leads.length, "ok");
+    logLine("\u041a\u0430\u0442\u0430\u043b\u043e\u0433 " + u + ": +" + res.leads.length +
+            (res.engine ? " (" + res.engine + ")" : ""), "ok");
     if (out.length >= cfg.maxLeads * 3) return;
   }
 }
 
-function collectImport(out) {
-  const lines = $("domainList").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  for (const line of lines) {
+async function collectImport(out) {
+  const raw = $("domainList").value;
+  const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  // Аккуратные строки: один домен или одно название в строке.
+  const tidy = lines.filter((l) => !/\s/.test(l) || !/\.[a-z]{2,}/i.test(l));
+  for (const line of tidy) {
     const looksDomain = /\.[a-z]{2,}/i.test(line) && !/\s/.test(line);
     out.push({
       name: looksDomain ? line.replace(/^https?:\/\//, "").replace(/^www\./, "") : line,
@@ -383,6 +398,17 @@ function collectImport(out) {
       contact_person: "", email: "", phone: "",
       source: "\u0421\u0432\u043e\u0439 \u0441\u043f\u0438\u0441\u043e\u043a", notes: ""
     });
+  }
+  // Мешанина: вставленная выдача из браузера — домены вытащит сервер.
+  const messy = lines.some((l) => /\s/.test(l) && /\.[a-z]{2,}/i.test(l));
+  if (messy) {
+    const res = await api("/api/search", { source: "text", text: raw });
+    if (res.ok) {
+      out.push.apply(out, res.leads);
+      logLine("\u0418\u0437 \u0432\u0441\u0442\u0430\u0432\u043b\u0435\u043d\u043d\u043e\u0433\u043e \u0442\u0435\u043a\u0441\u0442\u0430: +" + res.leads.length, "ok");
+    } else {
+      logLine("\u0412\u0441\u0442\u0430\u0432\u043b\u0435\u043d\u043d\u044b\u0439 \u0442\u0435\u043a\u0441\u0442: " + res.error, "warn");
+    }
   }
   if (window.__csvImported && window.__csvImported.length) {
     out.push.apply(out, window.__csvImported);
@@ -411,7 +437,7 @@ async function run() {
     setStage("\u0421\u043e\u0431\u0438\u0440\u0430\u044e \u043a\u043e\u043c\u043f\u0430\u043d\u0438\u0438");
     logLine("\u0417\u0430\u043f\u0443\u0441\u043a. \u041b\u0438\u043c\u0438\u0442 " + cfg.maxLeads + " \u043a\u043e\u043c\u043f\u0430\u043d\u0438\u0439.");
     const raw = [];
-    if ($("srcImport").checked) collectImport(raw);
+    if ($("srcImport").checked) await collectImport(raw);
     if ($("srcWeb").checked) await collectWeb(cfg, raw);
     if ($("srcListing").checked) await collectListing(cfg, raw);
     if ($("srcCeidg").checked)  await collectCeidg(cfg, raw);

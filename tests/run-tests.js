@@ -1,6 +1,7 @@
 // Автотесты SilvoTech Lead Finder. Запуск: node tests/run-tests.js
 import * as C from "../api/_lib/core.js";
 import * as O from "../api/_lib/open.js";
+import * as S from "../api/_lib/serp.js";
 import * as APP from "../assets/app.js";
 import searchHandler, { __test as ST } from "../api/search.js";
 import enrichHandler from "../api/enrich.js";
@@ -190,7 +191,7 @@ t("Правила → A1: уже есть пищевой силикон", () => 
   const r = case_("Hurtownia. Oferta: weze silikonowe spozywcze do kontaktu z zywnoscia, atest PZH, zlaczki. Sklep internetowy.");
   eq(r.tier, "A1", r.dlaczego);
 });
-t("Правила → X: фарма и медицина", () => {
+t("Правила → X: ф��рма и медицина", () => {
   const r = case_("Dystrybucja wyrobow medycznych, sprzet laboratoryjny dla szpitali, ISO 13485.");
   eq(r.tier, "X", r.dlaczego);
 });
@@ -827,6 +828,253 @@ await ta("/api/classify без ИИ: возвращает скор и учиты
 t("Паритет: пресеты каталогов — рабочие адреса", () => {
   ok(Array.isArray(APP.LISTING_PRESETS) && APP.LISTING_PRESETS.length > 0, "пресеты пусты");
   APP.LISTING_PRESETS.forEach((u) => ok(/^https:\/\/\S+$/.test(u), "не адрес: " + u));
+});
+
+/* ---------- 18. Устойчивый сбор: много движков, ридеры, 2 перехода ---------- */
+
+t("extractLinks: решает относительные адреса и выкидывает мусор", () => {
+  const html = '<a href="/firma/abc">ABC</a>' +
+               '<a href="mailto:a@b.pl">mail</a>' +
+               '<a href="#top">top</a>' +
+               '<a href="https://hydron.com.pl/">HYDRON</a>';
+  const got = S.__test.extractLinks(html, "https://kat.pl/lista");
+  eq(got.length, 2, "должны остаться только две ссылки");
+  eq(got[0].url, "https://kat.pl/firma/abc");
+  eq(got[1].url, "https://hydron.com.pl/");
+});
+
+t("parseMarkdownLinks: разбор ответа текстового ридера", () => {
+  const md = "Список: [HYDRON](https://hydron.com.pl/oferta) и [TOBI](https://wezetobi.pl)";
+  const got = S.__test.parseMarkdownLinks(md);
+  eq(got.length, 2);
+  eq(got[1].url, "https://wezetobi.pl");
+});
+
+t("unwrapRedirect: разворачивает редиректы поисковиков", () => {
+  eq(S.__test.unwrapRedirect("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fticon.pl%2F"),
+     "https://ticon.pl/");
+  eq(S.__test.unwrapRedirect("https://ticon.pl/x?ref=1"), "https://ticon.pl/x?ref=1",
+     "без редиректа адрес не трогаем");
+});
+
+t("parseGenericSerp: выдача любого движка — без соцсетей, каталогов и дублей", () => {
+  const html = '<a href="https://www.mojeek.com/about">o nas</a>' +
+               '<a href="https://facebook.com/hydron">fb</a>' +
+               '<a href="https://panoramafirm.pl/firma/x">katalog</a>' +
+               '<a href="https://hydron.com.pl/">HYDRON hurtownia</a>' +
+               '<a href="https://www.hydron.com.pl/oferta">oferta</a>' +
+               '<a href="https://ticon.pl/">TICON</a>';
+  const got = S.__test.parseGenericSerp(html, "www.mojeek.com");
+  eq(got.map((x) => x.domain), ["hydron.com.pl", "ticon.pl"]);
+  eq(got[0].title, "HYDRON hurtownia");
+});
+
+t("parseSearxJson: берёт результаты из JSON", () => {
+  const got = S.__test.parseGenericSerp ? S.parseSearxJson(JSON.stringify({
+    results: [
+      { url: "https://hydron.com.pl/", title: "HYDRON", content: "hurtownia ży" },
+      { url: "https://facebook.com/x", title: "fb" }
+    ]
+  })) : [];
+  eq(got.length, 1, "соцсети должны отсекаться");
+  eq(got[0].domain, "hydron.com.pl");
+});
+
+t("looksBlocked: узнаёт антибот", () => {
+  ok(S.looksBlocked("<html><title>Just a moment...</title>"));
+  ok(S.looksBlocked("Please verify you are human"));
+  ok(!S.looksBlocked("<html><a href='https://hydron.com.pl'>HYDRON</a>"));
+});
+
+t("looksLikeProfileUrl: карточка фирмы против мусора", () => {
+  const list = "https://www.plastech.pl/katalog-firm/kategoria/Weze-102";
+  ok(S.looksLikeProfileUrl("https://www.plastech.pl/katalog-firm/firma/hydron-55", "plastech.pl", list));
+  ok(!S.looksLikeProfileUrl("https://www.plastech.pl/logo.png", "plastech.pl", list));
+  ok(!S.looksLikeProfileUrl("https://hydron.com.pl/firma", "plastech.pl", list), "чужой домен — не карточка");
+  ok(!S.looksLikeProfileUrl(list, "plastech.pl", list), "сама страница-список не карточка");
+});
+
+t("parseProfile: из карточки берёт сайт, название и NIP", () => {
+  const html = '<title>Katalog firm</title><h1>HYDRON sp. z o.o.</h1>' +
+               '<p>NIP: 5040002752</p>' +
+               '<a href="/katalog-firm/kategoria/inne">inne</a>' +
+               '<a href="https://facebook.com/hydron">fb</a>' +
+               '<a href="https://sklep.hydron.com.pl/">strona firmy</a>';
+  const got = S.parseProfile(html, "https://plastech.pl/katalog-firm/firma/hydron", "plastech.pl");
+  eq(got.website, "https://sklep.hydron.com.pl");
+  eq(got.title, "HYDRON sp. z o.o.");
+  eq(got.nip, "5040002752");
+});
+
+t("extractDomainsFromText: вытаскивает домены из вставленного текста", () => {
+  const txt = "HYDRON — https://sklep.hydron.com.pl/oferta · почта biuro@ticon.pl \n" +
+              "TOBI wezetobi.pl · facebook.com/tobi · styles.css";
+  const got = S.extractDomainsFromText(txt).map((x) => x.domain);
+  ok(got.includes("sklep.hydron.com.pl"), "должен найти адрес с путём");
+  ok(got.includes("wezetobi.pl"), "должен найти голый домен");
+  ok(!got.some((d) => d.includes("facebook")), "соцсети исключены");
+  ok(!got.some((d) => d.includes("ticon")), "домен из почты брать нельзя");
+  ok(!got.some((d) => d.includes("styles")), "имена файлов не домены");
+});
+
+await ta("fetchText: при антиботе уходит на текстовой ридер", async () => {
+  const seen = [];
+  mockFetch(async (u) => {
+    seen.push(String(u));
+    if (String(u).startsWith("https://r.jina.ai/")) {
+      return resp("<a href=\"https://hydron.com.pl\">HYDRON</a>", { ct: "text/html" });
+    }
+    return resp("Just a moment... cf-browser-verification", { ct: "text/html" });
+  });
+  const got = await S.fetchText("https://kat.pl/lista");
+  restoreFetch();
+  ok(got.ok, "ридер должен был спасти запрос");
+  eq(got.via, "r.jina.ai");
+  ok(seen.length >= 2, "сначала напрямую, потом ридер");
+});
+
+await ta("fetchText: allowProxy=false не ходит на ридеры", async () => {
+  let n = 0;
+  mockFetch(async () => { n++; return resp("", { status: 403, ct: "text/html" }); });
+  const got = await S.fetchText("https://kat.pl/x", { allowProxy: false });
+  restoreFetch();
+  ok(!got.ok);
+  eq(n, 1, "ровно один запрос");
+  eq(got.status, 403);
+});
+
+await ta("webSearchMulti: DuckDuckGo заблокирован — работает следующий движок", async () => {
+  mockFetch(async (u) => {
+    const s = String(u);
+    if (s.includes("duckduckgo.com")) return resp("", { status: 202, ct: "text/html" });
+    if (s.includes("mojeek.com")) {
+      return resp('<a href="https://www.mojeek.com/about">o</a>' +
+                  '<a href="https://hydron.com.pl/">HYDRON hurtownia</a>' +
+                  '<a href="https://ticon.pl/">TICON</a>', { ct: "text/html" });
+    }
+    return resp("", { status: 500, ct: "text/html" });
+  });
+  const got = await S.webSearchMulti("hurtownia w\u0119\u017cy", { proxy: false, limit: 10 });
+  restoreFetch();
+  ok(got.ok, "должен был найти через второй движок: " + (got.error || ""));
+  ok(/Mojeek/.test(got.engine), "в журнал нужно имя движка, получено: " + got.engine);
+  eq(got.results.map((x) => x.domain), ["hydron.com.pl", "ticon.pl"]);
+  ok(got.tried.some((x) => /DuckDuckGo/.test(x)), "провал DDG должен быть виден");
+});
+
+await ta("webSearchMulti: все движки отказали — честный ответ со списком попыток", async () => {
+  mockFetch(async () => resp("", { status: 429, ct: "text/html" }));
+  const got = await S.webSearchMulti("test", { proxy: false });
+  restoreFetch();
+  ok(!got.ok);
+  ok(got.tried.length >= 3, "должны быть перебраны несколько движков");
+  ok(/Ни один поисковик/.test(got.error));
+});
+
+await ta("crawlListingDeep: каталог без внешних ссылок — второй переход в карточки", async () => {
+  const list = "https://www.plastech.pl/katalog-firm/kategoria/Weze-102";
+  mockFetch(async (u) => {
+    const s = String(u);
+    if (s.includes("/kategoria/")) {
+      return resp(
+        '<a href="/katalog-firm/firma/hydron-1">HYDRON</a>' +
+        '<a href="/katalog-firm/firma/ticon-2">TICON</a>' +
+        '<a href="https://facebook.com/plastech">fb</a>',
+        { ct: "text/html" }
+      );
+    }
+    if (s.includes("/firma/hydron-1")) {
+      return resp('<h1>HYDRON sp. z o.o.</h1><p>NIP 5040002752</p>' +
+                  '<a href="https://sklep.hydron.com.pl/">www</a>', { ct: "text/html" });
+    }
+    if (s.includes("/firma/ticon-2")) {
+      return resp('<h1>TICON</h1><a href="https://ticon.pl/">www</a>', { ct: "text/html" });
+    }
+    return resp("", { status: 404, ct: "text/html" });
+  });
+  const got = await S.crawlListingDeep(list, { limit: 20 });
+  restoreFetch();
+  ok(got.ok, got.error || "");
+  eq(got.direct, 0, "на странице-списке внешних сайтов не было");
+  eq(got.profiles, 2, "должны были открыться две карточки");
+  eq(got.results.map((x) => x.domain), ["sklep.hydron.com.pl", "ticon.pl"]);
+  eq(got.results[0].nip, "5040002752", "NIP из карточки нужно сохранить");
+  eq(got.results[0].title, "HYDRON sp. z o.o.");
+});
+
+await ta("crawlListingDeep: есть внешние ссылки — второй переход не нужен", async () => {
+  let profileHits = 0;
+  mockFetch(async (u) => {
+    const s = String(u);
+    if (s.includes("/firma/")) { profileHits++; return resp("", { status: 404 }); }
+    return resp(
+      '<a href="https://a-tech.pl">A</a><a href="https://b-tech.pl">B</a>' +
+      '<a href="https://c-tech.pl">C</a><a href="https://d-tech.pl">D</a>' +
+      '<a href="https://e-tech.pl">E</a><a href="/katalog-firm/firma/x">x</a>',
+      { ct: "text/html" }
+    );
+  });
+  const got = await S.crawlListingDeep("https://kat.pl/lista", { limit: 20 });
+  restoreFetch();
+  ok(got.ok);
+  eq(got.direct, 5);
+  eq(profileHits, 0, "лишние загрузки карточек не нужны");
+});
+
+t("mapNominatim: адрес, сайт и телефон из extratags", () => {
+  const got = ST.mapNominatim({
+    name: "Hurtownia W\u0119\u017cy",
+    display_name: "Hurtownia W\u0119\u017cy, Warszawa, Polska",
+    type: "trade",
+    address: { road: "Nastrojowa", house_number: "25", city: "Warszawa", postcode: "02-441" },
+    extratags: { website: "hurtwez.pl", "contact:phone": "+48 22 111 22 33", shop: "trade" }
+  });
+  eq(got.city, "Warszawa");
+  eq(got.address, "Nastrojowa 25, 02-441 Warszawa");
+  eq(got.website, "https://hurtwez.pl");
+  eq(got.phone, "+48 22 111 22 33");
+  eq(got.source, "OpenStreetMap");
+});
+
+await ta("/api/search overpass: все зеркала 429 — подхватывает Nominatim", async () => {
+  mockFetch(async (u) => {
+    const s = String(u);
+    if (s.includes("overpass")) return resp("", { status: 429, ct: "text/html" });
+    if (s.includes("nominatim.openstreetmap.org")) {
+      return resp([{
+        name: "TICON",
+        display_name: "TICON, Pozna\u0144",
+        address: { city: "Pozna\u0144" },
+        extratags: { website: "https://ticon.pl" }
+      }]);
+    }
+    return resp("", { status: 500 });
+  });
+  const res = mockRes();
+  await searchHandler(mockReq({ source: "overpass", query: "w\u0119\u017c" }), res);
+  restoreFetch();
+  ok(res.payload.ok, "падение Overpass не должно убивать источник: " + (res.payload.error || ""));
+  eq(res.payload.leads.length, 1);
+  ok(/Nominatim/.test(res.payload.engine || ""), "в журнале надо показать подмену источника");
+});
+
+await ta("/api/search text: домены из вставленного текста", async () => {
+  const res = mockRes();
+  await searchHandler(mockReq({
+    source: "text",
+    text: "1. HYDRON https://sklep.hydron.com.pl/oferta \n2. TOBI wezetobi.pl \n3. fb: facebook.com/x"
+  }), res);
+  ok(res.payload.ok, res.payload.error || "");
+  eq(res.payload.leads.length, 2);
+  eq(res.payload.leads[0].source, "Вставка");
+  eq(Object.keys(res.payload.leads[0]), C.CSV_COLUMNS, "колонки обязаны совпадать с CRM");
+});
+
+await ta("/api/search text: пустой результат — понятная ошибка", async () => {
+  const res = mockRes();
+  await searchHandler(mockReq({ source: "text", text: "нет тут никаких адресов" }), res);
+  ok(!res.payload.ok);
+  ok(/не нашлось/.test(res.payload.error));
 });
 
 /* ---------- итог ---------- */
