@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SilvoTech Lead Finder</title>
+<meta name="description" content="Поиск и квалификация B2B-лидов: оптовые и розничные продавцы шлангов в Польше.">
+<link rel="stylesheet" href="/assets/styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232C2C2B'/%3E%3Ctext x='16' y='21' font-family='Helvetica,Arial' font-size='13' font-weight='bold' fill='white' text-anchor='middle'%3EST%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">ST</span>
+      <div>
+        <div class="brand-name">SilvoTech Lead Finder</div>
+        <div class="brand-sub">Оптовые и розничные продавцы шлангов в Польше</div>
+      </div>
+    </div>
+    <a class="brand-link" href="https://silvotech.eu" target="_blank" rel="noopener">silvotech.eu</a>
+  </div>
+</header>
+
+<nav class="tabs">
+  <div class="wrap tabs-in" role="tablist">
+    <button class="tab is-active" data-tab="search" role="tab" aria-selected="true">Поиск</button>
+    <button class="tab" data-tab="results" role="tab" aria-selected="false">Результаты <span class="tab-count" id="tabCount">0</span></button>
+    <button class="tab" data-tab="keys" role="tab" aria-selected="false">Ключи</button>
+    <button class="tab" data-tab="help" role="tab" aria-selected="false">Помощь</button>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<!-- ================= ПОИСК ================= -->
+<section class="panel is-active" id="panel-search" role="tabpanel">
+
+  <div class="card">
+    <div class="card-head">
+      <h2><span class="step">1</span>Откуда берём компании</h2>
+      <p class="hint">Можно включить несколько источников сразу — дубли уберутся автоматически по NIP и домену.</p>
+    </div>
+    <div class="sources">
+      <label class="src">
+        <input type="checkbox" id="srcOverpass" checked>
+        <span class="src-top"><span class="src-box"></span><span class="src-name">OpenStreetMap</span><span class="src-tag free">без ключа</span></span>
+        <span class="src-desc">Карты OSM. Работает сразу, ничего не надо настраивать.</span>
+      </label>
+      <label class="src">
+        <input type="checkbox" id="srcCeidg">
+        <span class="src-top"><span class="src-box"></span><span class="src-name">CEIDG</span><span class="src-tag key">токен</span></span>
+        <span class="src-desc">Госреестр ИП. Поиск по кодам PKD. Только JDG, без sp. z o.o.</span>
+      </label>
+      <label class="src">
+        <input type="checkbox" id="srcPlaces">
+        <span class="src-top"><span class="src-box"></span><span class="src-name">Google Maps</span><span class="src-tag key">ключ</span></span>
+        <span class="src-desc">Places API. Лучший охват по sp. z o.o. и магазинам.</span>
+      </label>
+      <label class="src">
+        <input type="checkbox" id="srcImport">
+        <span class="src-top"><span class="src-box"></span><span class="src-name">Свой список</span><span class="src-tag free">без ключа</span></span>
+        <span class="src-desc">CSV из CRM или список сайтов — проверим и переоценим.</span>
+      </label>
+    </div>
+  </div>
+
+  <div class="card" id="cfgCeidg" hidden>
+    <div class="card-head"><h3>CEIDG — коды PKD</h3>
+      <p class="hint">Зелёной точкой отмечены коды, где реселлеры встречаются чаще всего.</p>
+    </div>
+    <div class="field"><div class="chips" id="pkdChips"></div></div>
+    <div class="row">
+      <div class="field">
+        <label class="lbl" for="ceidgVoiv">Воеводство</label>
+        <select id="ceidgVoiv"><option value="">Вся Польша</option></select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="ceidgPages">Страниц на каждый код (по 25 фирм)</label>
+        <input type="number" id="ceidgPages" value="2" min="1" max="20">
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="cfgQueries">
+    <div class="card-head"><h3>Поисковые запросы — карты</h3>
+      <p class="hint">По одному запросу в строке. Для Google Maps добавляйте город, для OSM достаточно ключевого слова.</p>
+    </div>
+    <div class="field">
+      <textarea id="queries" spellcheck="false"></textarea>
+      <div class="actions" style="margin-top:10px">
+        <button class="btn btn-sm" id="btnPresetQ" type="button">Вернуть рекомендованные</button>
+        <button class="btn btn-sm" id="btnCityMix" type="button">Размножить по 16 городам</button>
+      </div>
+    </div>
+    <div class="field">
+      <label class="lbl" for="osmArea">Область для OpenStreetMap</label>
+      <p class="sub">Пусто — вся Польша (медленнее). Можно вписать город, например Warszawa.</p>
+      <input type="text" id="osmArea" placeholder="Warszawa">
+    </div>
+  </div>
+
+  <div class="card" id="cfgImport" hidden>
+    <div class="card-head"><h3>Свой список</h3>
+      <p class="hint">Можно загрузить старый CSV из CRM и переоценить его по текущим правилам.</p>
+    </div>
+    <div class="field">
+      <label class="lbl" for="csvFile">CSV-файл</label>
+      <p class="sub">Колонки как в вашем файле: name, nip, city, address, industry, website, contact_person, email, phone, source, notes.</p>
+      <input type="file" id="csvFile" accept=".csv,text/csv">
+    </div>
+    <div class="field">
+      <label class="lbl" for="domainList">Или просто сайты / названия — по одному в строке</label>
+      <textarea id="domainList" spellcheck="false" placeholder="hydron.com.pl&#10;wezetobi.pl&#10;rondo2.pl"></textarea>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2><span class="step">2</span>Как проверяем и отбираем</h2>
+    </div>
+    <div class="row-3">
+      <div class="field">
+        <label class="lbl" for="maxLeads">Максимум компаний за запуск</label>
+        <input type="number" id="maxLeads" value="60" min="5" max="400">
+      </div>
+      <div class="field">
+        <label class="lbl" for="concurrency">Одновременных проверок</label>
+        <p class="sub">Снизьте до 2, если ИИ отдаёт ошибку 429.</p>
+        <input type="number" id="concurrency" value="4" min="1" max="8">
+      </div>
+      <div class="field">
+        <label class="lbl" for="minTier">Что оставлять в экспорте</label>
+        <select id="minTier">
+          <option value="A">Только A1 и A2 — самые точные</option>
+          <option value="AB" selected>A1, A2 и B — рекомендую</option>
+          <option value="ABC">A1, A2, B и C — широкая воронка</option>
+          <option value="ALL">Всё, включая отклонённых</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label class="opt"><input type="checkbox" id="optEnrich" checked><span class="opt-box"></span><span>Заходить на сайт компании и собирать почту, телефон и NIP</span></label>
+      <label class="opt"><input type="checkbox" id="optAi" checked><span class="opt-box"></span><span>Классифицировать через ИИ — без ключа сработают встроенные правила</span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="actions">
+      <button class="btn btn-primary" id="btnRun" type="button">Найти лидов</button>
+      <button class="btn" id="btnStop" type="button" disabled>Остановить</button>
+      <span class="stage" id="stageText" style="margin:0 0 0 4px"></span>
+    </div>
+    <div class="bar"><div class="bar-fill" id="barFill"></div></div>
+    <div class="log" id="log">Журнал появится здесь после запуска.</div>
+  </div>
+
+</section>
+
+<!-- ================= РЕЗУЛЬТАТЫ ================= -->
+<section class="panel" id="panel-results" role="tabpanel">
+  <div class="stats" id="stats"></div>
+
+  <div class="card">
+    <div class="filters">
+      <div class="chips" id="tierFilter"></div>
+      <div class="grow"><input type="text" id="searchBox" placeholder="Фильтр по названию, городу или сайту"></div>
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" id="btnExport" type="button">Скачать CSV для CRM</button>
+      <button class="btn" id="btnExportFull" type="button">CSV со всеми полями</button>
+      <button class="btn btn-danger" id="btnClear" type="button">Очистить</button>
+    </div>
+  </div>
+
+  <div id="resultsArea"></div>
+</section>
+
+<!-- ================= КЛЮЧИ ================= -->
+<section class="panel" id="panel-keys" role="tabpanel">
+  <div class="note note-info">
+    Ключи хранятся только в вашем браузере и никуда не сохраняются на сервере. Они передаются напрямую в соответствующий сервис в момент запроса.
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Нейросеть</h2>
+      <p class="hint">Начните с Groq или Gemini — у обоих есть рабочий бесплатный лимит.</p>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label class="lbl" for="aiProvider">Провайдер</label>
+        <select id="aiProvider"></select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="aiModel">Модель</label>
+        <input type="text" id="aiModel" spellcheck="false">
+      </div>
+    </div>
+    <div class="field">
+      <label class="lbl" for="aiKey">API-ключ</label>
+      <p class="sub" id="aiKeyHint"></p>
+      <input type="password" id="aiKey" spellcheck="false" autocomplete="off" placeholder="вставьте ключ">
+    </div>
+    <div class="field" id="aiBaseWrap" hidden>
+      <label class="lbl" for="aiBase">Адрес сервера (OpenAI-совместимый)</label>
+      <input type="text" id="aiBase" spellcheck="false" placeholder="https://ваш-сервер/v1/chat/completions">
+    </div>
+    <div class="actions"><button class="btn btn-sm" id="btnTestAi" type="button">Проверить ключ</button></div>
+    <div class="kstat" id="statAi"><span class="dot"></span><span>не проверен</span></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>CEIDG — госреестр</h2>
+      <p class="hint">Бесплатно. Регистрация на <a href="https://dane.biznes.gov.pl" target="_blank" rel="noopener">dane.biznes.gov.pl</a> → раздел API → выдадут длинный токен.</p>
+    </div>
+    <div class="field">
+      <label class="lbl" for="ceidgToken">Токен</label>
+      <input type="password" id="ceidgToken" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="actions"><button class="btn btn-sm" id="btnTestCeidg" type="button">Проверить токен</button></div>
+    <div class="kstat" id="statCeidg"><span class="dot"></span><span>не проверен</span></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Google Maps</h2>
+      <p class="hint">Нужен ключ Google Cloud с включённым <b>Places API (New)</b>. Есть бесплатный месячный лимит.</p>
+    </div>
+    <div class="field">
+      <label class="lbl" for="placesKey">API-ключ</label>
+      <input type="password" id="placesKey" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="actions"><button class="btn btn-sm" id="btnTestPlaces" type="button">Проверить ключ</button></div>
+    <div class="kstat" id="statPlaces"><span class="dot"></span><span>не проверен</span></div>
+  </div>
+
+  <div class="card">
+    <div class="actions">
+      <button class="btn" id="btnSaveKeys" type="button">Сохранить</button>
+      <button class="btn btn-danger" id="btnWipeKeys" type="button">Удалить все ключи из браузера</button>
+      <span class="kstat" id="statSave"></span>
+    </div>
+  </div>
+</section>
+
+<!-- ================= ПОМОЩЬ ================= -->
+<section class="panel" id="panel-help" role="tabpanel">
+  <div class="card help">
+    <h2 style="font-size:19px;margin:0 0 16px">Как этим пользоваться</h2>
+
+    <div class="note note-ok">
+      <b>Можно начать без единого ключа.</b> Источник OpenStreetMap и встроенные правила отбора работают сразу после деплоя.
+    </div>
+
+    <h3>Порядок работы</h3>
+    <ol>
+      <li>На вкладке <b>Поиск</b> выберите источники и нажмите «Найти лидов».</li>
+      <li>Сервис собирает компании, убирает дубли, заходит на каждый сайт, читает разделы «Kontakt» и «Oferta», вытаскивает почту, телефон и NIP.</li>
+      <li>Каждая компания получает тир от A2 до X.</li>
+      <li>На вкладке <b>Результаты</b> — кнопка «Скачать CSV для CRM». Колонки точно такие же, как в вашем файле.</li>
+    </ol>
+
+    <h3>Что значат тиры</h3>
+    <dl class="kv">
+      <dt><span class="badge A2">A2</span></dt><dd><b>Лучший таргет.</b> Продаёт шланги и технику, но пищевой силиконовой линии нет. Вы закрываете пробел в ассортименте.</dd>
+      <dt><span class="badge A1">A1</span></dt><dd>Уже продаёт силиконовый пищевой шланг. Спрос доказан, но есть действующий поставщик — заходите вторым источником.</dd>
+      <dt><span class="badge B">B</span></dt><dd>Техническая оптовка. Шланговая линия не подтверждена — нужен звонок.</dd>
+      <dt><span class="badge C">C</span></dt><dd>Смежный канал: гастро-оборудование, запчасти, сервис.</dd>
+      <dt><span class="badge D">D</span></dt><dd>Завод или конечный потребитель. Не канал продаж.</dd>
+      <dt><span class="badge X">X</span></dt><dd>Фарма, медицина или производитель шлангов. Исключено автоматически.</dd>
+    </dl>
+
+    <h3>Где взять ключи</h3>
+    <ul>
+      <li><b>Groq</b> — <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>. Бесплатно, без карты. Самый быстрый старт.</li>
+      <li><b>Google Gemini</b> — <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Бесплатный лимит.</li>
+      <li><b>OpenRouter</b> — <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. Есть модели с пометкой <code>:free</code>.</li>
+      <li><b>CEIDG</b> — <a href="https://dane.biznes.gov.pl" target="_blank" rel="noopener">dane.biznes.gov.pl</a>, бесплатно после регистрации.</li>
+      <li><b>Google Places</b> — Google Cloud Console → включить <code>Places API (New)</code> → Credentials.</li>
+    </ul>
+
+    <h3>Честные ограничения</h3>
+    <div class="note note-warn">
+      <b>CEIDG — только ИП.</b> Компании в форме sp. z o.o. и S.A. живут в реестре KRS, а у него нет публичного поиска по PKD.
+      Поэтому крупные оптовики находятся через Google Maps и OSM, а NIP для них берётся со страницы контактов сайта.
+    </div>
+    <ul>
+      <li>Некоторые сайты закрыты защитой от ботов — такие помечаются «Сайт недоступен», их надо открыть вручную.</li>
+      <li>Тир — это гипотеза, а не факт. Столбец <code>dlaczego</code> показывает основание — читайте его перед звонком.</li>
+      <li>Сервис читает только открытые страницы, как обычный браузер. Он не обходит защиту и не входит в личные кабинеты.</li>
+      <li>Перед рассылкой помните про GDPR: у B2B-контактов должно быть законное основание и возможность отписаться.</li>
+    </ul>
+
+    <h3>Если что-то не работает</h3>
+    <dl class="kv">
+      <dt>Ошибка 429</dt><dd>Лимит запросов у ИИ. Снизьте «Одновременных проверок» до 1–2.</dd>
+      <dt>Overpass молчит</dt><dd>У него жёсткие лимиты. Подождите минуту или укажите город вместо всей Польши.</dd>
+      <dt>Places ошибка 403</dt><dd>В Google Cloud не включён именно <code>Places API (New)</code>, а не старый Places API.</dd>
+      <dt>Пустой результат</dt><dd>Запросы слишком узкие. Нажмите «Размножить по 16 городам».</dd>
+    </dl>
+  </div>
+</section>
+
+</main>
+
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>
