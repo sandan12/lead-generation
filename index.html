@@ -49,6 +49,16 @@
         <span class="src-desc">Карты OSM. Работает сразу, ничего не надо настраивать.</span>
       </label>
       <label class="src">
+        <input type="checkbox" id="srcWeb" checked>
+        <span class="src-top"><span class="src-box"></span><span class="src-name">Веб-поиск</span><span class="src-tag free">без ключа</span></span>
+        <span class="src-desc">Ищет компании по открытому вебу по вашим запросам. Главный источник новых лидов.</span>
+      </label>
+      <label class="src">
+        <input type="checkbox" id="srcListing">
+        <span class="src-top"><span class="src-box"></span><span class="src-name">Каталоги и списки</span><span class="src-tag free">без ключа</span></span>
+        <span class="src-desc">Вставьте любую страницу-список — сервис вытащит оттуда все сайты компаний.</span>
+      </label>
+      <label class="src">
         <input type="checkbox" id="srcCeidg">
         <span class="src-top"><span class="src-box"></span><span class="src-name">CEIDG</span><span class="src-tag key">токен</span></span>
         <span class="src-desc">Госреестр ИП. Поиск по кодам PKD. Только JDG, без sp. z o.o.</span>
@@ -84,8 +94,8 @@
   </div>
 
   <div class="card" id="cfgQueries">
-    <div class="card-head"><h3>Поисковые запросы — карты</h3>
-      <p class="hint">По одному запросу в строке. Для Google Maps добавляйте город, для OSM достаточно ключевого слова.</p>
+    <div class="card-head"><h3>Поисковые запросы</h3>
+      <p class="hint">По одному запросу в строке. Используются веб-поиском, Google Maps и OpenStreetMap. Для веб-поиска пишите так, как искали бы сами — по-польски и с городом.</p>
     </div>
     <div class="field">
       <textarea id="queries" spellcheck="false"></textarea>
@@ -101,9 +111,23 @@
     </div>
   </div>
 
+  <div class="card" id="cfgListing" hidden>
+    <div class="card-head"><h3>Каталоги и страницы-списки</h3>
+      <p class="hint">По одному адресу в строке. Подходит любая страница, где есть ссылки на сайты компаний: категория каталога фирм, список участников выставки, список членов отраслевой ассоциации, страница «nasi dystrybutorzy» у производителя.</p>
+    </div>
+    <div class="field">
+      <textarea id="listingUrls" spellcheck="false" placeholder="https://…"></textarea>
+      <div class="actions" style="margin-top:10px">
+        <button class="btn btn-sm" id="btnPresetL" type="button">Вернуть рекомендованные</button>
+      </div>
+      <p class="sub">Самый сильный ход: найдите у конкурента-производителя страницу его дистрибьюторов и вставьте её сюда — это готовый список фирм, которые уже умеют продавать шланги.</p>
+      <p class="sub">Если страница вернула 403 — сайт закрыт защитой от ботов, возьмите другой каталог.</p>
+    </div>
+  </div>
+
   <div class="card" id="cfgImport" hidden>
     <div class="card-head"><h3>Свой список</h3>
-      <p class="hint">Можно загрузить старый CSV из CRM и переоценить его по текущим правилам.</p>
+      <p class="hint">Можно загрузить старый CSV из CRM и переоценить его по тек��щим правилам.</p>
     </div>
     <div class="field">
       <label class="lbl" for="csvFile">CSV-файл</label>
@@ -142,6 +166,7 @@
     </div>
     <div class="field">
       <label class="opt"><input type="checkbox" id="optEnrich" checked><span class="opt-box"></span><span>Заходить на сайт компании и собирать почту, телефон и NIP</span></label>
+      <label class="opt"><input type="checkbox" id="optOfficial" checked><span class="opt-box"></span><span>Проверять в госреестрах по NIP: Biała lista VAT и KRS — оттуда официальное название, адрес и коды PKD (без ключа)</span></label>
       <label class="opt"><input type="checkbox" id="optAi" checked><span class="opt-box"></span><span>Классифицировать через ИИ — без ключа сработают встроенные правила</span></label>
     </div>
   </div>
@@ -267,7 +292,7 @@
       <dt><span class="badge B">B</span></dt><dd>Техническая оптовка. Шланговая линия не подтверждена — нужен звонок.</dd>
       <dt><span class="badge C">C</span></dt><dd>Смежный канал: гастро-оборудование, запчасти, сервис.</dd>
       <dt><span class="badge D">D</span></dt><dd>Завод или конечный потребитель. Не канал продаж.</dd>
-      <dt><span class="badge X">X</span></dt><dd>Фарма, медицина или производитель шлангов. Исключено автоматически.</dd>
+      <dt><span class="badge X">X</span></dt><dd>Фарма, медицина или производитель ��лангов. Исключено автоматически.</dd>
     </dl>
 
     <h3>Где взять ключи</h3>

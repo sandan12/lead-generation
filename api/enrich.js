@@ -4,6 +4,7 @@ import {
   extractMetaDescription, findInternalLinks, extractEmails, extractPhones,
   extractNips, extractRegon, extractContactPerson, toUrl, normalizeDomain
 } from "./_lib/core.js";
+import { officialCheck } from "./_lib/open.js";
 
 export const config = { maxDuration: 30 };
 
@@ -49,10 +50,28 @@ async function enrichOne(input) {
     nips: [],
     regon: "",
     contact_person: "",
+    official: null,
     pagesRead: [],
     error: ""
   };
-  if (!site) { result.error = "Нет сайта для проверки"; return result; }
+
+  // Сайта нет, но есть NIP — компанию всё равно можно проверить в реестрах бесплатно
+  if (!site) {
+    const bare = String(input.nip || "").replace(/\D/g, "");
+    if (bare && input.official !== false) {
+      try {
+        const off = await officialCheck(bare);
+        if (off && off.ok && off.found) {
+          result.official = off;
+          result.ok = true;
+          result.error = "Сайта нет — данные только из реестров";
+          return result;
+        }
+      } catch { /* реестр не обязателен */ }
+    }
+    result.error = "Нет сайта для проверки";
+    return result;
+  }
 
   let home;
   try {
@@ -92,6 +111,19 @@ async function enrichOne(input) {
   result.regon = extractRegon(all);
   result.contact_person = extractContactPerson(all);
   result.text = all.slice(0, 9000);
+
+  // Официальная проверка в реестрах: Biała lista VAT -> KRS -> коды PKD.
+  // Бесплатно, без ключей. Самый надёжный сигнал во всём конвейере.
+  if (input.official !== false && Date.now() - started < 15000) {
+    const nipForCheck = String(input.nip || "").replace(/\D/g, "") || result.nips[0] || "";
+    if (nipForCheck) {
+      try {
+        const off = await officialCheck(nipForCheck);
+        if (off && off.ok && off.found) result.official = off;
+      } catch { /* реестр не обязателен, работаем без него */ }
+    }
+  }
+
   result.ok = true;
   result.ms = Date.now() - started;
   return result;

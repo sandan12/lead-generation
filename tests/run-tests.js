@@ -1,5 +1,6 @@
 // Автотесты SilvoTech Lead Finder. Запуск: node tests/run-tests.js
 import * as C from "../api/_lib/core.js";
+import * as O from "../api/_lib/open.js";
 import * as APP from "../assets/app.js";
 import searchHandler, { __test as ST } from "../api/search.js";
 import enrichHandler from "../api/enrich.js";
@@ -506,6 +507,326 @@ t("Экспорт переживает польские буквы и разде
   const rows = APP.buildCrmRows([{ name: "Węże i złącza; sp. z o.o.", tier: "A2", dlaczego: "a" }], "AB");
   const back = C.parseCsv(APP.toCsv(rows, C.CSV_COLUMNS, ";")).rows[0];
   eq(back.name, "Węże i złącza; sp. z o.o.");
+});
+
+/* ---------- 13. Бесключевые источники: веб-поиск ---------- */
+
+const DDG_HTML = [
+  '<div class="result results_links">',
+  '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fhydron.com.pl%2F&amp;rut=x">Hydron — hurtownia w\u0119\u017cy | Sklep</a>',
+  '<a class="result__snippet">W\u0119\u017ce przemys\u0142owe, z\u0142\u0105czki, opaski. Sprzeda\u017c hurtowa.</a>',
+  "</div>",
+  '<div class="result results_links">',
+  '<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.facebook.com%2Fpage" class="result__a">Facebook</a>',
+  '<a class="result__snippet">Profil spo\u0142eczno\u015bciowy</a>',
+  "</div>"
+].join("\n");
+
+const DDG_LITE = [
+  "<table><tr>",
+  '<td><a href="https://wezetobi.pl/" class="result-link">TOBI Polska - w\u0119\u017ce</a></td>',
+  "</tr><tr>",
+  '<td class="result-snippet">Dystrybutor w\u0119\u017cy silikonowych</td>',
+  "</tr></table>"
+].join("\n");
+
+t("ddgDecode: раскручивает редирект поисковика", () => {
+  eq(O.ddgDecode("//duckduckgo.com/l/?uddg=https%3A%2F%2Fhydron.com.pl%2F&rut=x"), "https://hydron.com.pl/");
+  eq(O.ddgDecode("https://ticon.pl/oferta#tab"), "https://ticon.pl/oferta");
+  eq(O.ddgDecode("/relative/path"), "", "относительные ссылки не лиды");
+});
+
+t("parseDdgHtml: читает полную версию выдачи с любым порядком атрибутов", () => {
+  const r = O.parseDdgHtml(DDG_HTML);
+  eq(r.length, 2, "оба результата должны распарситься, второй с href перед class");
+  eq(r[0].domain, "hydron.com.pl");
+  ok(r[0].snippet.includes("z\u0142\u0105czki"), "сниппет потерян: " + r[0].snippet);
+  ok(!r[0].title.includes("|"), "маркетинговый хвост не отрезан: " + r[0].title);
+});
+
+t("parseDdgHtml: читает lite-версию", () => {
+  const r = O.parseDdgHtml(DDG_LITE);
+  eq(r.length, 1);
+  eq(r[0].domain, "wezetobi.pl");
+  ok(r[0].snippet.includes("Dystrybutor"), "сниппет lite потерян");
+});
+
+t("isSkippedHost: соцсети, маркетплейсы и госсайты не лиды", () => {
+  ok(O.isSkippedHost("https://www.facebook.com/firma"));
+  ok(O.isSkippedHost("https://allegro.pl/oferta/waz"));
+  ok(O.isSkippedHost("https://dane.biznes.gov.pl/x"));
+  ok(!O.isSkippedHost("https://hydron.com.pl/"), "реальная фирма не должна отбрасываться");
+  ok(O.isDirectoryHost("https://panoramafirm.pl/x"), "каталог фирм — не лид");
+});
+
+await ta("webSearch: отдаёт только компании без соцсетей", async () => {
+  mockFetch(async () => resp(DDG_HTML, { ct: "text/html" }));
+  const out = await O.webSearch("hurtownia w\u0119\u017cy", { limit: 10 });
+  restoreFetch();
+  ok(out.ok, "поиск должен был ответить: " + out.error);
+  eq(out.results.length, 1, "Facebook должен быть отфильтрован");
+  eq(out.results[0].domain, "hydron.com.pl");
+});
+
+await ta("webSearch: капча и отказ не ломают конвейер", async () => {
+  mockFetch(async () => resp("blocked", { status: 429, ct: "text/html" }));
+  const out = await O.webSearch("test", { limit: 5 });
+  restoreFetch();
+  ok(!out.ok, "должен быть честный отказ");
+  eq(out.results, [], "при отказе лидов нет");
+});
+
+/* ---------- 14. Обход каталогов ---------- */
+
+await ta("crawlListing: вытаскивает внешние сайты и выкидывает мусор", async () => {
+  const page = [
+    '<a href="/kategoria/inne">Inne kategorie</a>',
+    '<a href="https://katalog.example/x">Сам каталог</a>',
+    '<a href="https://hydron.com.pl">HYDRON Sp. z o.o.</a>',
+    '<a href="https://www.hydron.com.pl/kontakt">Kontakt</a>',
+    '<a href="https://wezetobi.pl">TOBI Polska</a>',
+    '<a href="https://www.facebook.com/katalog">Facebook</a>',
+    '<a href="https://panoramafirm.pl/firma/1">Panorama</a>'
+  ].join("\n");
+  mockFetch(async () => resp(page, { ct: "text/html" }));
+  const out = await O.crawlListing("https://katalog.example/kategoria/weze", { limit: 50 });
+  restoreFetch();
+  ok(out.ok, out.error);
+  eq(out.results.map((r) => r.domain), ["hydron.com.pl", "wezetobi.pl"],
+     "должны остаться только внешние сайты компаний без дублей");
+  ok(out.results[0].title.includes("HYDRON"), "название из ссылки потеряно");
+});
+
+await ta("crawlListing: 403 объясняется человечески", async () => {
+  mockFetch(async () => resp("forbidden", { status: 403, ct: "text/html" }));
+  const out = await O.crawlListing("https://aleo.com/pl/szukaj", {});
+  restoreFetch();
+  ok(!out.ok);
+  ok(out.error.includes("ботов"), "нужна понятная подсказка: " + out.error);
+});
+
+/* ---------- 15. Официальные реестры без ключей ---------- */
+
+const VAT_BODY = {
+  result: {
+    subject: {
+      name: "HYDRON SP\u00d3\u0141KA Z OGRANICZON\u0104 ODPOWIEDZIALNO\u015aCI\u0104",
+      nip: "5214027648",
+      statusVat: "Czynny",
+      regon: "525821420",
+      krs: "123456",
+      workingAddress: "ul. Nastrojowa 25, 02-441 Warszawa"
+    }
+  }
+};
+
+const KRS_BODY = {
+  odpis: {
+    dane: {
+      dzial1: { danePodmiotu: { nazwa: "HYDRON SP. Z O.O.", formaPrawna: "SP\u00d3\u0141KA Z O.O." } },
+      dzial3: {
+        przedmiotDzialalnosci: {
+          przedmiotPrzewazajacejDzialalnosci: [
+            { opis: "Sprzeda\u017c hurtowa wyrob\u00f3w metalowych", kodDzial: "46", kodKlasa: "74", kodPodklasa: "Z" }
+          ],
+          przedmiotPozostalejDzialalnosci: [
+            { opis: "Sklepy techniczne", kodDzial: "47", kodKlasa: "52", kodPodklasa: "Z" }
+          ]
+        }
+      }
+    }
+  }
+};
+
+function mockRegistries(extraHtml) {
+  mockFetch(async (url) => {
+    const u = String(url);
+    if (u.includes("wl-api.mf.gov.pl")) return resp(VAT_BODY);
+    if (u.includes("api-krs.ms.gov.pl")) return resp(KRS_BODY);
+    return resp(extraHtml || "<html></html>", { ct: "text/html", url: "https://test.pl/" });
+  });
+}
+
+await ta("vatLookup: отдаёт юрназвание, город, KRS и статус VAT", async () => {
+  mockRegistries();
+  const v = await O.vatLookup("521-402-76-48");
+  restoreFetch();
+  ok(v.ok && v.found, "реестр должен был найти фирму");
+  eq(v.vatStatus, "Czynny");
+  eq(v.city, "Warszawa", "город не вытащен из адреса");
+  eq(v.krs, "123456");
+});
+
+await ta("vatLookup: битый NIP отсекается до запроса", async () => {
+  let called = false;
+  mockFetch(async () => { called = true; return resp({}); });
+  const v = await O.vatLookup("1234567890");
+  restoreFetch();
+  ok(!v.ok, "неверная контрольная сумма должна отклоняться");
+  ok(!called, "запрос в реестр не должен был уйти");
+});
+
+await ta("krsLookup: собирает коды PKD в формате 46.74.Z", async () => {
+  mockRegistries();
+  const k = await O.krsLookup("123456");
+  restoreFetch();
+  ok(k.ok && k.found, "KRS должен был найтись");
+  eq(k.krs, "0000123456", "номер KRS должен дополняться нулями до 10 знаков");
+  eq(k.pkdCodes, ["46.74.Z", "47.52.Z"]);
+  ok(k.pkdText.includes("hurtowa"), "описание PKD потеряно");
+});
+
+await ta("officialCheck: цепочка NIP -> VAT -> KRS -> PKD", async () => {
+  mockRegistries();
+  const o = await O.officialCheck("5214027648");
+  restoreFetch();
+  ok(o.ok && o.found);
+  eq(o.pkdCodes, ["46.74.Z", "47.52.Z"]);
+  eq(o.vatStatus, "Czynny");
+  ok(o.legalForm.length > 0, "юрформа потеряна");
+});
+
+/* ---------- 16. Сопоставление PKD и скоринг ---------- */
+
+t("matchPkd: разделяет ядро, соседей и стоп-коды", () => {
+  const m = C.matchPkd(["46.74.Z", "46.90.Z", "22.21.Z", "99.99.Z"]);
+  eq(m.coreCount, 1);
+  eq(m.extraCount, 1);
+  eq(m.blockedCount, 1, "22.21.Z — производство шлангов, должно ловиться");
+  eq(C.matchPkd(["4674Z"]).coreCount, 1, "формат без точек тоже должен работать");
+  eq(C.matchPkd(null).total, 0, "пустота не должна падать");
+});
+
+const STRONG_TEXT = "Hurtownia w\u0119\u017cy przemys\u0142owych. Dystrybutor. Sklep internetowy, koszyk, " +
+  "cennik, sprzeda\u017c hurtowa. W\u0119\u017ce, przewody, z\u0142\u0105czki, opaski, szybkoz\u0142\u0105czki. B2B. Magazyn, wysy\u0142ka 24h.";
+
+t("scoreLead: сильный реселлер обгоняет пустышку", () => {
+  const strong = C.scoreLead({
+    name: "Hurtownia W\u0119\u017cy", text: STRONG_TEXT,
+    email: "biuro@test.pl", phone: "+48 22 000 00 00", nip: "5214027648"
+  }, null, { found: true, pkdCodes: ["46.74.Z"], vatStatus: "Czynny" });
+  const weak = C.scoreLead({ name: "Firma", text: "Strona firmy." });
+  ok(strong.score >= 70, "сильный лид должен быть выше 70, получено " + strong.score);
+  ok(weak.score < 25, "пустышка должна быть ниже 25, получено " + weak.score);
+  ok(strong.score <= 100 && weak.score >= 0, "скор должен жить в 0..100");
+});
+
+t("scoreLead: официальный PKD поднимает, производство шлангов опускает", () => {
+  const lead = { name: "X", text: STRONG_TEXT, email: "a@b.pl" };
+  const bare = C.scoreLead(lead).score;
+  const withPkd = C.scoreLead(lead, null, { found: true, pkdCodes: ["46.74.Z"], vatStatus: "Czynny" }).score;
+  ok(withPkd > bare, "подтверждённый реестром PKD должен давать плюс: " + bare + " -> " + withPkd);
+  const maker = C.scoreLead({ name: "X", email: "a@b.pl",
+    text: STRONG_TEXT + " Producent w\u0119\u017cy, produkcja w\u0119\u017cy, wulkanizacja, w\u0142asna produkcja w\u0119\u017cy." }).score;
+  ok(maker < bare, "конкурент-производитель должен штрафоваться: " + bare + " -> " + maker);
+  const noVat = C.scoreLead(lead, null, { found: true, pkdCodes: ["46.74.Z"], vatStatus: "Zwolniony" }).score;
+  ok(noVat < withPkd, "неактивный VAT должен снижать скор");
+});
+
+t("applyOfficialRules: реестр перебивает догадки по тексту", () => {
+  const up = C.applyOfficialRules({ tier: "B", confidence: 45, dlaczego: "Мало данных." },
+    { found: true, pkdCodes: ["46.74.Z"], vatStatus: "Czynny" });
+  eq(up.tier, "A2", "официальный оптовый PKD должен поднимать B до A2");
+  ok(up.dlaczego.includes("46.74.Z"), "обоснование должно сослаться на реестр");
+
+  const maker = C.applyOfficialRules({ tier: "A2", confidence: 88, dlaczego: "" },
+    { found: true, pkdCodes: ["22.21.Z"], vatStatus: "Czynny" });
+  eq(maker.tier, "X", "производитель шлангов — конкурент, не лид");
+
+  const pharma = C.applyOfficialRules({ tier: "B", confidence: 50, dlaczego: "" },
+    { found: true, pkdCodes: ["46.46.Z"], vatStatus: "Czynny" });
+  eq(pharma.tier, "X", "фармоптовик исключён вашим правилом");
+
+  const noVat = C.applyOfficialRules({ tier: "A2", confidence: 80, dlaczego: "" },
+    { found: true, pkdCodes: ["46.74.Z"], vatStatus: "Wykre\u015blony" });
+  ok(noVat.confidence < 80, "выкресленный из VAT должен снизить уверенность");
+  ok(noVat.dlaczego.includes("VAT"), "предупреждение о VAT потеряно");
+
+  const untouched = C.applyOfficialRules({ tier: "A2", confidence: 88 }, null);
+  eq(untouched.tier, "A2", "без данных реестра ничего не меняется");
+});
+
+t("rankLeads: тир важнее скора, внутри тира сортирует скор", () => {
+  const r = C.rankLeads([
+    { name: "b-low", tier: "B", score: 90 },
+    { name: "a2-low", tier: "A2", score: 40 },
+    { name: "a2-high", tier: "A2", score: 85 }
+  ]);
+  eq(r.map((x) => x.name), ["a2-high", "a2-low", "b-low"]);
+  const auto = C.rankLeads([{ name: "z", tier: "A2", text: STRONG_TEXT, email: "a@b.pl" }]);
+  ok(typeof auto[0].score === "number", "скор должен считаться автоматически");
+});
+
+/* ---------- 17. Новые ветки роутера и сквозной путь ---------- */
+
+await ta("Роутер /api/search: ветка web отдаёт лидов в формате CRM", async () => {
+  mockFetch(async () => resp(DDG_HTML, { ct: "text/html" }));
+  const res = mockRes();
+  await searchHandler(mockReq({ source: "web", query: "hurtownia w\u0119\u017cy Warszawa" }), res);
+  restoreFetch();
+  ok(res.payload.ok, "ветка web должна работать: " + res.payload.error);
+  eq(res.payload.leads.length, 1);
+  eq(Object.keys(res.payload.leads[0]).sort(), C.CSV_COLUMNS.slice().sort(),
+     "лид из веб-поиска должен иметь ровно колонки CRM");
+  eq(res.payload.leads[0].source, "Веб-поиск");
+});
+
+await ta("Роутер /api/search: ветка listing требует адрес и отдаёт домены", async () => {
+  const res0 = mockRes();
+  await searchHandler(mockReq({ source: "listing" }), res0);
+  ok(!res0.payload.ok, "без адреса должна быть ошибка");
+
+  mockFetch(async () => resp('<a href="https://gebest.pl">GEBEST</a>', { ct: "text/html" }));
+  const res = mockRes();
+  await searchHandler(mockReq({ source: "listing", query: "https://katalog.example/lista" }), res);
+  restoreFetch();
+  ok(res.payload.ok, res.payload.error);
+  eq(res.payload.leads[0].website, "https://gebest.pl");
+  eq(res.payload.leads[0].source, "Каталог");
+});
+
+await ta("/api/enrich: NIP с сайта доводится до официальных PKD", async () => {
+  mockRegistries("<html><head><title>Hurtownia W\u0119\u017cy</title></head><body>" +
+    "Hurtownia w\u0119\u017cy. NIP: 5214027648. biuro@test.pl tel. 22 000 00 00</body></html>");
+  const res = mockRes();
+  await enrichHandler(mockReq({ website: "https://test.pl" }), res);
+  restoreFetch();
+  const r = res.payload.results[0];
+  ok(r.ok, "обогащение должно было пройти: " + r.error);
+  ok(r.official && r.official.found, "реестр не подхватился");
+  eq(r.official.pkdCodes, ["46.74.Z", "47.52.Z"]);
+});
+
+await ta("/api/enrich: без сайта, но с NIP — данные всё равно берутся из реестров", async () => {
+  mockRegistries();
+  const res = mockRes();
+  await enrichHandler(mockReq({ website: "", nip: "5214027648" }), res);
+  restoreFetch();
+  const r = res.payload.results[0];
+  ok(r.official && r.official.found, "без сайта реестр всё равно должен работать");
+  eq(r.official.city, "Warszawa");
+});
+
+await ta("/api/classify без ИИ: возвращает скор и учитывает реестр", async () => {
+  const res = mockRes();
+  await classifyHandler(mockReq({
+    lead: {
+      name: "Firma", text: "Sklep techniczny, oferta, asortyment.", email: "a@b.pl", nip: "5214027648",
+      official: { found: true, pkdCodes: ["46.74.Z"], vatStatus: "Czynny" }
+    },
+    ai: { enabled: false }
+  }), res);
+  ok(res.payload.ok, "классификация без ИИ обязана работать");
+  eq(res.payload.engine, "rules");
+  ok(typeof res.payload.result.score === "number", "скор должен возвращаться всегда");
+  ok(Array.isArray(res.payload.result.scoreParts) && res.payload.result.scoreParts.length > 0,
+     "расшифровка скора нужна для прозрачности");
+  eq(res.payload.result.tier, "A2", "официальный PKD должен был поднять тир");
+});
+
+t("Паритет: пресеты каталогов — рабочие адреса", () => {
+  ok(Array.isArray(APP.LISTING_PRESETS) && APP.LISTING_PRESETS.length > 0, "пресеты пусты");
+  APP.LISTING_PRESETS.forEach((u) => ok(/^https:\/\/\S+$/.test(u), "не адрес: " + u));
 });
 
 /* ---------- итог ---------- */

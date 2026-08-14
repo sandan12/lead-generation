@@ -807,3 +807,171 @@ export function clampInt(v, min, max, dflt) {
   if (!isFinite(n)) return dflt;
   return Math.max(min, Math.min(max, n));
 }
+
+/* ============================================================
+   10. Оценка, сравнение и отбор самых квалифицированных
+   ============================================================ */
+
+// Официальные коды PKD, которые подтверждают или убивают лида.
+export const PKD_CORE_CODES = ["46.74.Z", "46.69.Z", "46.76.Z", "47.52.Z", "47.91.Z"];
+export const PKD_EXTRA_CODES = [
+  "46.90.Z", "33.12.Z", "46.73.Z", "46.61.Z", "46.63.Z",
+  "46.38.Z", "46.44.Z", "46.75.Z", "46.49.Z", "47.99.Z", "46.72.Z"
+];
+// 22.21/22.19/22.29 — производство шлангов, РТИ и пластика — конкуренты.
+// 21.x, 46.46, 32.50 — фарма и медизделия — туда только через тендеры.
+export const PKD_BLOCKED_CODES = [
+  "22.21.Z", "22.19.Z", "22.29.Z", "21.10.Z", "21.20.Z", "46.46.Z", "32.50.Z", "20.59.Z"
+];
+
+function pkdKey(code) {
+  return String(code || "").toUpperCase().replace(/[^0-9A-Z]/g, "");
+}
+
+export function matchPkd(codes) {
+  const list = (Array.isArray(codes) ? codes : []).map(pkdKey).filter(Boolean);
+  const set = new Set(list);
+  const hit = (arr) => arr.filter((c) => set.has(pkdKey(c)));
+  const core = hit(PKD_CORE_CODES);
+  const extra = hit(PKD_EXTRA_CODES);
+  const blocked = hit(PKD_BLOCKED_CODES);
+  return {
+    core, extra, blocked,
+    coreCount: core.length,
+    extraCount: extra.length,
+    blockedCount: blocked.length,
+    total: list.length
+  };
+}
+
+/**
+ * Скоринг 0..100. Главное отличие от тира: тир говорит "что это за компания",
+ * а скор — "насколько уверенно можно звонить именно сейчас". Сортируем по скору.
+ * Работает полностью без ИИ.
+ */
+export function scoreLead(lead, signalsIn, officialIn) {
+  const s = signalsIn || buildSignals(lead || {});
+  const off = officialIn || (lead && lead.official) || null;
+  const pm = matchPkd(off && off.pkdCodes);
+
+  const parts = [];
+  let score = 0;
+  const add = (n, label) => {
+    if (!n) return;
+    score += n;
+    parts.push((n > 0 ? "+" : "") + n + " " + label);
+  };
+
+  // 1. Признаки перепродажи — до 22
+  add(Math.round(Math.min(s.resellerScore, 5) / 5 * 22), "признаки перепродажи");
+  // 2. Шланговая тема — до 22
+  add(Math.round(Math.min(s.hoseScore, 5) / 5 * 22), "товарная тема шлангов");
+  // 3. Официальный PKD — до 18. Самый надёжный сигнал, его не подделать
+  if (pm.coreCount) add(Math.min(18, 12 + pm.coreCount * 3), "официальный PKD оптовой торговли");
+  else if (pm.extraCount) add(8, "официальный PKD близкой категории");
+  // 4. До кого реально дозвониться — до 14
+  add(lead && lead.email ? 6 : 0, "есть почта");
+  add(lead && lead.phone ? 4 : 0, "есть телефон");
+  add(lead && lead.nip ? 4 : 0, "есть NIP");
+  // 5. Компания живая — до 11
+  if (off && off.found) {
+    add(off.vatStatus === "Czynny" ? 6 : 0, "активный плательщик VAT");
+    if (off.vatStatus && off.vatStatus !== "Czynny") add(-10, "VAT не активен");
+  }
+  add(s.textLength > 600 ? 5 : s.textLength > 200 ? 3 : 0, "сайт отдал содержание");
+  // 6. Смежные каналы — небольшой плюс
+  add(Math.min(s.adjacentScore, 3) * 2, "смежный ассортимент");
+
+  // Штрафы
+  if (s.makerScore >= 1) add(-14 * Math.min(s.makerScore, 2), "признаки собственного производства шлангов");
+  if (s.pharmaScore >= 2) add(-12 * Math.min(s.pharmaScore, 3), "фарма и медицина");
+  if (s.endUserScore >= 2 && s.resellerScore < 2) add(-12, "похоже на конечного потребителя");
+  if (pm.blockedCount) add(-25, "официальный PKD конкурента или фармы");
+
+  // Уже торгует пищевым силиконом — это не плюс и не минус, а другой сценарий
+  if (s.foodSiliconeLine) parts.push("есть действующая силиконовая линия");
+
+  const final = Math.max(0, Math.min(100, Math.round(score)));
+  return { score: final, parts, pkdMatch: pm };
+}
+
+/**
+ * Корректирует результат классификации по официальным данным реестров.
+ * Реестр весит больше, чем текст на сайте, и больше, чем мнение ИИ.
+ */
+export function applyOfficialRules(result, official) {
+  if (!result) return result;
+  const off = official;
+  if (!off || !off.found) return result;
+  const pm = matchPkd(off.pkdCodes);
+  const out = Object.assign({}, result);
+  const notes = [];
+
+  // Жёсткие исключения по официальному PKD
+  const blockedPharma = pm.blocked.filter((c) => /^(21|46\.46|32\.50)/.test(c));
+  const blockedMaker = pm.blocked.filter((c) => /^(22|20\.59)/.test(c));
+
+  if (blockedPharma.length && !pm.coreCount) {
+    out.tier = "X";
+    out.confidence = 92;
+    out.dlaczego = "Официальный PKD " + blockedPharma.join(", ") + " — фарма или медизделия, вы туда только через тендеры.";
+    out.nastepny_krok = "Не звонить.";
+    out.engine = (out.engine || "rules") + "+krs";
+    return out;
+  }
+  if (blockedMaker.length && (result.tier === "A1" || result.tier === "A2" || pm.coreCount === 0)) {
+    out.tier = "X";
+    out.confidence = 88;
+    out.dlaczego = "Официальный PKD " + blockedMaker.join(", ") + " — сама производит шланги или РТИ, это конкурент.";
+    out.nastepny_krok = "Не звонить.";
+    out.engine = (out.engine || "rules") + "+krs";
+    return out;
+  }
+
+  // Официальное подтверждение оптовой торговли поднимает слабые тиры
+  if (pm.coreCount && (out.tier === "B" || out.tier === "C")) {
+    out.tier = "A2";
+    out.confidence = Math.max(Number(out.confidence) || 0, 72);
+    notes.push("официальный PKD " + pm.core.join(", ") + " подтверждает оптовую торговлю");
+    out.nastepny_krok = out.nastepny_krok ||
+      "Питч: готовая категория под ключ, склад в Варшаве, документы 1935/2004 + LFGB.";
+  } else if (pm.coreCount) {
+    notes.push("PKD " + pm.core.join(", ") + " подтверждён в реестре");
+    out.confidence = Math.min(99, (Number(out.confidence) || 0) + 6);
+  }
+
+  if (off.vatStatus && off.vatStatus !== "Czynny") {
+    notes.push("внимание: статус VAT «" + off.vatStatus + "», перед сделкой проверить");
+    out.confidence = Math.max(10, (Number(out.confidence) || 0) - 15);
+  }
+
+  if (notes.length) {
+    out.dlaczego = String(out.dlaczego || "").trim() + " Реестр: " + notes.join("; ") + ".";
+    out.engine = (out.engine || "rules") + "+krs";
+  }
+  return out;
+}
+
+/**
+ * Финальный отбор: считает скор, сортирует по пригодности и отрезает слабых.
+ * Сортировка: сначала тир, внутри тира — скор, потом уверенность.
+ */
+export function rankLeads(leads) {
+  const arr = (Array.isArray(leads) ? leads : []).map((l) => {
+    if (typeof l.score === "number") return l;
+    const sc = scoreLead(l);
+    return Object.assign({}, l, { score: sc.score, scoreParts: sc.parts });
+  });
+  const rank = (t) => {
+    const i = TIER_ORDER.indexOf(String(t || "D"));
+    return i < 0 ? TIER_ORDER.length : i;
+  };
+  arr.sort((a, b) => {
+    const d = rank(a.tier) - rank(b.tier);
+    if (d !== 0) return d;
+    const ds = (Number(b.score) || 0) - (Number(a.score) || 0);
+    if (ds !== 0) return ds;
+    return (Number(b.confidence) || 0) - (Number(a.confidence) || 0);
+  });
+  return arr;
+}

@@ -3,8 +3,45 @@ import {
   jsonResponse, readBody, fetchWithTimeout, clampInt,
   normalizeDomain, toUrl, extractEmails, extractPhones, isValidNip
 } from "./_lib/core.js";
+import { webSearch, crawlListing } from "./_lib/open.js";
 
 export const config = { maxDuration: 30 };
+
+/* ---------------- Веб-поиск и каталоги (без ключей) ---------------- */
+
+function mapOpen(x, src) {
+  return {
+    name: x.title || x.domain,
+    nip: "",
+    city: "",
+    address: "",
+    industry: String(x.snippet || "").slice(0, 200),
+    website: x.url,
+    contact_person: "",
+    email: "",
+    phone: "",
+    source: src,
+    notes: ""
+  };
+}
+
+async function searchWeb(body) {
+  const q = String(body.query || "").trim();
+  if (!q) return { ok: false, error: "Пустой поисковый запрос." };
+  const out = await webSearch(q, { limit: clampInt(body.limit, 1, 50, 25) });
+  if (!out.ok) return { ok: false, error: out.error };
+  const leads = out.results.map((x) => mapOpen(x, "Веб-поиск")).filter((l) => l.website);
+  return { ok: true, leads, total: leads.length, hasMore: false };
+}
+
+async function searchListing(body) {
+  const url = String(body.query || body.url || "").trim();
+  if (!url) return { ok: false, error: "Не указан адрес страницы-списка." };
+  const out = await crawlListing(url, { limit: clampInt(body.limit, 1, 120, 60) });
+  if (!out.ok) return { ok: false, error: out.error };
+  const leads = out.results.map((x) => mapOpen(x, "Каталог")).filter((l) => l.website);
+  return { ok: true, leads, total: leads.length, hasMore: false };
+}
 
 /* ---------------- CEIDG (госреестр ИП, поиск по PKD) ---------------- */
 
@@ -260,7 +297,7 @@ async function searchOverpass(body) {
       lastErr = e.message || "timeout";
     }
   }
-  return { ok: false, error: "Overpass недоступен (" + lastErr + "). Попробуйте через минуту — у него жёсткие лимиты." };
+  return { ok: false, error: "Overpass недоступен (" + lastErr + "). Попробуйте через ��инуту — у него жёсткие лимиты." };
 }
 
 /* ---------------- Роутер ---------------- */
@@ -276,6 +313,8 @@ export default async function handler(req, res) {
     if (source === "ceidg") out = await searchCeidg(body);
     else if (source === "places") out = await searchPlaces(body);
     else if (source === "overpass") out = await searchOverpass(body);
+    else if (source === "web") out = await searchWeb(body);
+    else if (source === "listing") out = await searchListing(body);
     else return jsonResponse(res, 400, { ok: false, error: "Неизвестный источник: " + source });
     return jsonResponse(res, 200, out);
   } catch (e) {
@@ -283,4 +322,4 @@ export default async function handler(req, res) {
   }
 }
 
-export const __test = { mapCeidg, mapPlace, mapOsm, overpassQuery, ceidgAddress, ceidgPkdText, pick };
+export const __test = { mapCeidg, mapPlace, mapOsm, overpassQuery, ceidgAddress, ceidgPkdText, pick, mapOpen };

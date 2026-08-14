@@ -42,6 +42,12 @@ export const QUERY_PRESETS = [
   "części zamienne do maszyn spożywczych"
 ];
 
+// Страницы-списки для источника «Каталоги». Можно вставлять любые свои.
+export const LISTING_PRESETS = [
+  "https://www.plastech.pl/katalog-firm/kategoria/Weze-przemyslowe-102",
+  "https://www.plastech.pl/katalog-firm/kategoria/Weze-i-przewody-103"
+];
+
 export const VOIVODESHIPS = [
   { slug: "MAZOWIECKIE", label: "mazowieckie", city: "Warszawa" },
   { slug: "SLASKIE", label: "śląskie", city: "Katowice" },
@@ -334,6 +340,38 @@ async function collectOverpass(cfg, out) {
   }
 }
 
+async function collectWeb(cfg, out) {
+  const qs = queryLines();
+  if (!qs.length) { logLine("\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a: \u043d\u0435\u0442 \u0437\u0430\u043f\u0440\u043e\u0441\u043e\u0432 \u2014 \u043f\u0440\u043e\u043f\u0443\u0441\u043a\u0430\u044e.", "warn"); return; }
+  let fails = 0;
+  for (const q of qs) {
+    if (state.stop) return;
+    const res = await api("/api/search", { source: "web", query: q, limit: 25 });
+    if (!res.ok) {
+      fails++;
+      logLine("\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a: " + res.error, "warn");
+      if (fails >= 3) { logLine("\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a \u043e\u0442\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u043e\u0434\u0440\u044f\u0434 \u2014 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u0437\u0430\u043f\u0440\u043e\u0441\u044b \u043f\u0440\u043e\u043f\u0443\u0441\u043a\u0430\u044e.", "err"); return; }
+      continue;
+    }
+    out.push.apply(out, res.leads);
+    logLine('\u0412\u0435\u0431-\u043f\u043e\u0438\u0441\u043a "' + q + '": +' + res.leads.length, "ok");
+    if (out.length >= cfg.maxLeads * 3) return;
+  }
+}
+
+async function collectListing(cfg, out) {
+  const urls = $("listingUrls").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!urls.length) { logLine("\u041a\u0430\u0442\u0430\u043b\u043e\u0433\u0438: \u043d\u0435\u0442 \u0430\u0434\u0440\u0435\u0441\u043e\u0432 \u2014 \u043f\u0440\u043e\u043f\u0443\u0441\u043a\u0430\u044e.", "warn"); return; }
+  for (const u of urls) {
+    if (state.stop) return;
+    const res = await api("/api/search", { source: "listing", query: u, limit: 60 });
+    if (!res.ok) { logLine("\u041a\u0430\u0442\u0430\u043b\u043e\u0433 " + u + ": " + res.error, "warn"); continue; }
+    out.push.apply(out, res.leads);
+    logLine("\u041a\u0430\u0442\u0430\u043b\u043e\u0433 " + u + ": +" + res.leads.length, "ok");
+    if (out.length >= cfg.maxLeads * 3) return;
+  }
+}
+
 function collectImport(out) {
   const lines = $("domainList").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   for (const line of lines) {
@@ -364,7 +402,8 @@ async function run() {
     maxLeads: Math.max(5, Math.min(400, Number($("maxLeads").value) || 60)),
     concurrency: Math.max(1, Math.min(8, Number($("concurrency").value) || 4)),
     enrich: $("optEnrich").checked,
-    useAi: $("optAi").checked
+    useAi: $("optAi").checked,
+    official: $("optOfficial").checked
   });
 
   try {
@@ -373,6 +412,8 @@ async function run() {
     logLine("\u0417\u0430\u043f\u0443\u0441\u043a. \u041b\u0438\u043c\u0438\u0442 " + cfg.maxLeads + " \u043a\u043e\u043c\u043f\u0430\u043d\u0438\u0439.");
     const raw = [];
     if ($("srcImport").checked) collectImport(raw);
+    if ($("srcWeb").checked) await collectWeb(cfg, raw);
+    if ($("srcListing").checked) await collectListing(cfg, raw);
     if ($("srcCeidg").checked)  await collectCeidg(cfg, raw);
     if ($("srcPlaces").checked) await collectPlaces(cfg, raw);
     if ($("srcOverpass").checked) await collectOverpass(cfg, raw);
@@ -404,7 +445,9 @@ async function run() {
       }
       for (const batch of batches) {
         if (state.stop) break;
-        const res = await api("/api/enrich", { items: batch.map((l) => ({ website: l.website })) });
+        const res = await api("/api/enrich", {
+          items: batch.map((l) => ({ website: l.website, nip: l.nip || "", official: cfg.official }))
+        });
         const results = (res && res.results) || [];
         batch.forEach((lead, i) => {
           const e = results[i];
@@ -418,6 +461,16 @@ async function run() {
           lead.title = e.title || "";
           lead.description = e.description || "";
           lead.text = e.text || "";
+          // Официальные данные реестров — перекрывают догадки с сайта
+          if (e.official && e.official.found) {
+            lead.official = e.official;
+            if (e.official.legalName) lead.name = e.official.legalName;
+            if (e.official.nip) lead.nip = e.official.nip;
+            if (e.official.city && !lead.city) lead.city = e.official.city;
+            if (e.official.address && !lead.address) lead.address = e.official.address;
+            if (e.official.pkdText) lead.pkdText = e.official.pkdText;
+            if (e.official.krs) lead.notes = (lead.notes ? lead.notes + " | " : "") + "KRS " + e.official.krs;
+          }
         });
         done += batch.length;
         setBar(20 + Math.round((done / Math.max(1, withSite.length)) * 40));
@@ -440,7 +493,8 @@ async function run() {
         lead: {
           name: lead.name, website: lead.website, city: lead.city,
           industry: lead.industry, pkdText: lead.pkdText, title: lead.title,
-          description: lead.description, text: lead.text, notes: lead.notes, source: lead.source
+          description: lead.description, text: lead.text, notes: lead.notes, source: lead.source,
+          email: lead.email, phone: lead.phone, nip: lead.nip, official: lead.official || null
         },
         ai: { enabled: aiOn, provider: cfg.aiProvider, apiKey: cfg.aiKey, model: cfg.aiModel, baseUrl: cfg.aiBase }
       });
@@ -449,6 +503,8 @@ async function run() {
       lead.confidence = r.confidence != null ? r.confidence : "";
       lead.dlaczego = r.dlaczego || "";
       lead.nastepny_krok = r.nastepny_krok || "";
+      lead.score = r.score != null ? r.score : "";
+      lead.scoreParts = r.scoreParts || [];
       if (r.industry && !lead.industry) lead.industry = r.industry;
       if (r.contact_person && !lead.contact_person) lead.contact_person = r.contact_person;
       if (res && res.warning && !warned) { warned = true; logLine("\u0418\u0418: " + res.warning, "warn"); }
@@ -458,9 +514,12 @@ async function run() {
     });
 
     /* --- 5. Готово --- */
+    // Сортировка: сначала тир, внутри тира — скор пригодности
     leads.sort((a, b) => {
       const d = TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier);
       if (d !== 0) return d;
+      const ds = (Number(b.score) || 0) - (Number(a.score) || 0);
+      if (ds !== 0) return ds;
       return (Number(b.confidence) || 0) - (Number(a.confidence) || 0);
     });
     state.leads = dedupeLeads(state.leads.concat(leads));
@@ -545,10 +604,20 @@ function renderTable() {
     const site = l.website ? '<a href="' + esc(l.website) + '" target="_blank" rel="noopener">' + esc(normalizeDomain(l.website)) + "</a>" : "";
     const person = l.contact_person ? esc(l.contact_person) + "<br>" : "";
     const sub = [l.city, l.nip ? "NIP " + l.nip : ""].filter(Boolean).join(" · ");
+    const off = l.official && l.official.found
+      ? '<span class="vmark" title="' + esc((l.official.legalName || "") + " · VAT " + (l.official.vatStatus || "?") +
+          (l.official.pkdText ? " · PKD " + l.official.pkdText : "")) + '">реестр</span>'
+      : "";
+    const sc = l.score === "" || l.score == null
+      ? ""
+      : '<div class="score-n">' + esc(l.score) + "</div>" +
+        '<div class="score-b"><i style="width:' + Math.max(0, Math.min(100, Number(l.score) || 0)) + '%"></i></div>';
     return "<tr>" +
       '<td><span class="badge ' + esc(l.tier) + '">' + esc(l.tier) + "</span>" +
         (l.confidence !== "" ? '<div class="conf">' + esc(l.confidence) + "%</div>" : "") + "</td>" +
-      '<td class="c-name">' + esc(l.name) + "<small>" + esc(sub) + (sub && site ? " · " : "") + site + "</small></td>" +
+      '<td class="c-score" title="' + esc((l.scoreParts || []).join("\n")) + '">' + sc + "</td>" +
+      '<td class="c-name">' + esc(l.name) + "<small>" + esc(sub) + (sub && site ? " · " : "") + site +
+        (off ? " · " + off : "") + "</small></td>" +
       '<td class="c-contact">' + person + mail + "<br>" + tel + "</td>" +
       '<td class="c-why">' + esc(l.dlaczego) + "</td>" +
       '<td class="c-why">' + esc(l.nastepny_krok) + "</td>" +
@@ -556,7 +625,8 @@ function renderTable() {
   }).join("");
 
   area.innerHTML = '<div class="table-wrap"><table><thead><tr>' +
-    "<th>Тир</th><th>Компания</th><th>Контакты</th><th>Почему</th><th>Следующий шаг</th>" +
+    '<th>Тир</th><th title="0..100 — насколько уверенно можно звонить сейчас">Скор</th>' +
+    "<th>Компания</th><th>Контакты</th><th>Почему</th><th>Следующий шаг</th>" +
     "</tr></thead><tbody>" + body + "</tbody></table></div>";
 }
 
@@ -573,6 +643,11 @@ export function buildCrmRows(leads, mode) {
   return leads.filter((l) => tierAllowed(l.tier, mode)).map((l) => {
     const extra = [];
     if (l.tier) extra.push("TIER " + l.tier + (l.confidence !== "" && l.confidence != null ? " (" + l.confidence + "%)" : ""));
+    if (l.score !== "" && l.score != null) extra.push("SCORE " + l.score);
+    if (l.official && l.official.found) {
+      extra.push("\u0420\u0435\u0435\u0441\u0442\u0440: " + [l.official.legalName, l.official.vatStatus ? "VAT " + l.official.vatStatus : "",
+        l.official.pkdText ? "PKD " + l.official.pkdText : ""].filter(Boolean).join(", "));
+    }
     if (l.dlaczego) extra.push(l.dlaczego);
     if (l.nastepny_krok) extra.push("\u0428\u0430\u0433: " + l.nastepny_krok);
     if (l.__altEmails) extra.push("\u0415\u0449\u0451 \u043f\u043e\u0447\u0442\u044b: " + l.__altEmails);
@@ -698,6 +773,8 @@ function init() {
   // Запросы
   $("queries").value = QUERY_PRESETS.join("\n");
   $("btnPresetQ").addEventListener("click", () => { $("queries").value = QUERY_PRESETS.join("\n"); });
+  $("listingUrls").value = LISTING_PRESETS.join("\n");
+  $("btnPresetL").addEventListener("click", () => { $("listingUrls").value = LISTING_PRESETS.join("\n"); });
   $("btnCityMix").addEventListener("click", () => {
     const base = queryLines().slice(0, 4);
     const out = [];
@@ -709,9 +786,10 @@ function init() {
   const sync = () => {
     $("cfgCeidg").hidden = !$("srcCeidg").checked;
     $("cfgImport").hidden = !$("srcImport").checked;
-    $("cfgQueries").hidden = !($("srcPlaces").checked || $("srcOverpass").checked);
+    $("cfgListing").hidden = !$("srcListing").checked;
+    $("cfgQueries").hidden = !($("srcPlaces").checked || $("srcOverpass").checked || $("srcWeb").checked);
   };
-  ["srcCeidg", "srcPlaces", "srcOverpass", "srcImport"].forEach((id) => {
+  ["srcCeidg", "srcPlaces", "srcOverpass", "srcImport", "srcWeb", "srcListing"].forEach((id) => {
     $(id).addEventListener("change", sync);
   });
   sync();
@@ -747,7 +825,7 @@ function init() {
     download("silvotech-leady-" + stamp() + ".csv", toCsv(rows, CSV_COLUMNS, ";"));
   });
   $("btnExportFull").addEventListener("click", () => {
-    const cols = ["tier", "confidence", "dlaczego", "nastepny_krok"].concat(CSV_COLUMNS);
+    const cols = ["tier", "score", "confidence", "dlaczego", "nastepny_krok"].concat(CSV_COLUMNS);
     const rows = visibleLeads();
     if (!rows.length) return alert("\u041d\u0435\u0447\u0435\u0433\u043e \u044d\u043a\u0441\u043f\u043e\u0440\u0442\u0438\u0440\u043e\u0432\u0430\u0442\u044c.");
     download("silvotech-leady-full-" + stamp() + ".csv", toCsv(rows, cols, ";"));

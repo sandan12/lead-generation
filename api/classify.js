@@ -2,7 +2,8 @@
 import {
   jsonResponse, readBody, fetchWithTimeout,
   SYSTEM_PROMPT, buildUserPrompt, parseAiJson, sanitizeAiResult,
-  buildAiRequest, readAiResponse, classifyByRules, buildSignals, AI_PROVIDERS
+  buildAiRequest, readAiResponse, classifyByRules, buildSignals, AI_PROVIDERS,
+  applyOfficialRules, scoreLead
 } from "./_lib/core.js";
 
 export const config = { maxDuration: 30 };
@@ -70,24 +71,36 @@ export default async function handler(req, res) {
   const ai = body.ai || {};
   const useAi = !!ai.enabled && !!String(ai.apiKey || "").trim();
 
+  // Официальные данные реестров из шага обогащения. Они весят больше ИИ.
+  const official = lead.official || body.official || null;
+
+  // Финализация: реестр поверх любого движка + скоринг для сортировки
+  const finalize = (r, engine, warning) => {
+    let out = applyOfficialRules(r, official);
+    if (!out.signals) out.signals = buildSignals(lead);
+    const sc = scoreLead(lead, out.signals, official);
+    out.score = sc.score;
+    out.scoreParts = sc.parts;
+    out.pkdMatch = sc.pkdMatch;
+    const payload = { ok: true, result: out, engine };
+    if (warning) payload.warning = warning;
+    return jsonResponse(res, 200, payload);
+  };
+
   try {
     if (!useAi) {
-      const r = classifyByRules(lead);
-      return jsonResponse(res, 200, { ok: true, result: r, engine: "rules" });
+      return finalize(classifyByRules(lead), "rules");
     }
     const out = await classifyWithAi(lead, ai);
     if (out.error) {
       // Не теряем лид: падаем на правила и честно говорим об этом
       const r = classifyByRules(lead);
       r.dlaczego = "[ИИ недоступен, решено по правилам] " + r.dlaczego;
-      return jsonResponse(res, 200, { ok: true, result: r, engine: "rules", warning: out.error });
+      return finalize(r, "rules", out.error);
     }
-    const withRules = applyHardRules(out.result);
-    withRules.signals = buildSignals(lead);
-    return jsonResponse(res, 200, { ok: true, result: withRules, engine: "ai" });
+    return finalize(applyHardRules(out.result), "ai");
   } catch (e) {
-    const r = classifyByRules(lead);
-    return jsonResponse(res, 200, { ok: true, result: r, engine: "rules", warning: String(e && e.message ? e.message : e) });
+    return finalize(classifyByRules(lead), "rules", String(e && e.message ? e.message : e));
   }
 }
 
